@@ -624,21 +624,42 @@ impl OutputDamageTracker {
         }
 
         // if the element has been moved or it's alpha or z index changed, damage it
-        for (z_index, element) in render_elements.iter().enumerate() {
+        //
+        // Only the order among the elements of both frames counts: one that comes
+        // or goes shifts the index of others, but changes nothing about them. So
+        // the n-th of them now is compared with the z index of the n-th then.
+        let mut last_z_indices = self
+            .last_state
+            .elements
+            .iter()
+            .filter(|(id, _)| {
+                element_render_states
+                    .states
+                    .get(id)
+                    .is_some_and(|state| state.presentation_state != RenderElementPresentationState::Skipped)
+            })
+            .flat_map(|(_, state)| state.last_instances.iter().map(|i| i.last_z_index))
+            .collect::<Vec<_>>();
+        last_z_indices.sort_unstable();
+        let mut last_z_indices = last_z_indices.into_iter();
+
+        for element in render_elements.iter() {
             let element_src = element.src();
             let element_geometry = element.geometry(output_scale);
             let element_transform = element.transform();
             let element_alpha = element.alpha();
             let element_last_state = self.last_state.elements.get(element.id());
+            let last_z_index = element_last_state.and_then(|_| last_z_indices.next());
 
             if element_last_state
-                .map(|s| {
+                .zip(last_z_index)
+                .map(|(s, last_z_index)| {
                     !s.instance_matches(
                         element_src,
                         element_geometry,
                         element_transform,
                         element_alpha,
-                        z_index,
+                        last_z_index,
                     )
                 })
                 .unwrap_or(true)
@@ -784,5 +805,86 @@ impl OutputDamageTracker {
         self.last_state.clear_color = clear_color;
 
         element_render_states
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::renderer::{
+        element::{solid::SolidColorRenderElement, Id, Kind},
+        utils::CommitCounter,
+    };
+
+    fn element(id: &Id, x: i32, y: i32, w: i32, h: i32) -> SolidColorRenderElement {
+        SolidColorRenderElement::new(
+            id.clone(),
+            Rectangle::new((x, y).into(), (w, h).into()),
+            CommitCounter::default(),
+            // Not opaque: nothing is hidden behind it.
+            [0.0, 0.0, 0.0, 0.5],
+            Kind::Unspecified,
+        )
+    }
+
+    fn damaged(
+        tracker: &mut OutputDamageTracker,
+        elements: &[SolidColorRenderElement],
+    ) -> Vec<(i32, i32, i32, i32)> {
+        let (damage, _) = tracker.damage_output(1, elements).unwrap();
+        damage
+            .into_iter()
+            .flatten()
+            .map(|d| (d.loc.x, d.loc.y, d.size.w, d.size.h))
+            .collect()
+    }
+
+    fn tracker() -> OutputDamageTracker {
+        OutputDamageTracker::new((1000, 1000), 1.0, Transform::Normal)
+    }
+
+    #[test]
+    fn an_element_that_comes_or_goes_damages_only_itself() {
+        let ids = [Id::new(), Id::new(), Id::new()];
+        let back = element(&ids[0], 0, 0, 1000, 1000);
+        let front = element(&ids[1], 500, 500, 100, 100);
+        let other = element(&ids[2], 100, 100, 50, 60);
+        let without = [front.clone(), back.clone()];
+        let mut tracker = tracker();
+
+        assert_eq!(damaged(&mut tracker, &without), [(0, 0, 1000, 1000)]);
+        assert!(damaged(&mut tracker, &without).is_empty());
+        // In front of the others, and between them.
+        for with in [
+            [other.clone(), front.clone(), back.clone()],
+            [front.clone(), other, back.clone()],
+        ] {
+            assert_eq!(damaged(&mut tracker, &with), [(100, 100, 50, 60)]);
+            assert!(damaged(&mut tracker, &with).is_empty());
+            assert_eq!(damaged(&mut tracker, &without), [(100, 100, 50, 60)]);
+        }
+    }
+
+    #[test]
+    fn elements_that_change_places_damage_what_they_share() {
+        let ids = [Id::new(), Id::new(), Id::new()];
+        let a = element(&ids[0], 0, 0, 200, 200);
+        let b = element(&ids[1], 100, 100, 200, 200);
+        let new = element(&ids[2], 900, 900, 10, 10);
+        let mut tracker = tracker();
+        let shared = Rectangle::<i32, Physical>::new((100, 100).into(), (100, 100).into());
+
+        damaged(&mut tracker, &[a.clone(), b.clone()]);
+        // Also where another comes in front with it.
+        for order in [vec![b.clone(), a.clone()], vec![new, a, b]] {
+            let damage: Vec<Rectangle<i32, Physical>> = damaged(&mut tracker, &order)
+                .into_iter()
+                .map(|(x, y, w, h)| Rectangle::new((x, y).into(), (w, h).into()))
+                .collect();
+            assert!(
+                Rectangle::subtract_rects_many([shared], damage.iter().copied()).is_empty(),
+                "{damage:?}"
+            );
+        }
     }
 }

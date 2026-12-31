@@ -3,7 +3,7 @@ use std::os::unix::io::{AsFd, OwnedFd};
 use wayland_protocols::ext::data_control::v1::server::ext_data_control_source_v1::ExtDataControlSourceV1;
 use wayland_protocols::wp::primary_selection::zv1::server::zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1 as PrimarySource;
 use wayland_protocols_wlr::data_control::v1::server::zwlr_data_control_source_v1::ZwlrDataControlSourceV1;
-use wayland_server::{protocol::wl_data_source::WlDataSource, Resource};
+use wayland_server::{protocol::wl_data_source::WlDataSource, Client, Resource};
 
 use crate::utils::IsAlive;
 use crate::wayland::selection::primary_selection::PrimarySourceUserData;
@@ -26,6 +26,11 @@ impl SelectionSource {
     pub fn mime_types(&self) -> Vec<String> {
         self.provider.mime_types()
     }
+
+    /// The client that offers the selection, if it is still connected.
+    pub fn client(&self) -> Option<Client> {
+        self.provider.client()
+    }
 }
 
 /// Provider of the selection data.
@@ -45,6 +50,11 @@ impl SelectionSourceProvider {
     /// Mark selection source as no longer valid.
     pub fn cancel(&self) {
         selection_dispatch!(self; Self(source) => source.cancelled())
+    }
+
+    /// The client the source belongs to.
+    pub fn client(&self) -> Option<Client> {
+        selection_dispatch!(self; Self(source) => source.client())
     }
 
     /// Send the data with the specified `mime_type` using the given `fd`.

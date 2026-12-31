@@ -26,7 +26,7 @@ use crate::input::Seat;
 
 use super::device::{DataDeviceKind, SelectionDevice};
 use super::private::selection_dispatch;
-use super::source::{CompositorSelectionProvider, SelectionSourceProvider};
+use super::source::{CompositorSelectionProvider, SelectionSource, SelectionSourceProvider};
 use super::SelectionHandler;
 
 #[derive(Debug, Clone)]
@@ -131,6 +131,7 @@ where
         msg: Message<ObjectId, OwnedFd>,
     ) -> Option<Arc<dyn ObjectData<D>>> {
         let dh = DisplayHandle::from(dh.clone());
+        let client = dh.get_client(msg.sender_id.clone());
 
         // NOTE: we can't parse message more than once, since it expects the `OwnedFd` which
         // we can't clone. To achieve that, we use RTTI passed along the selection data, to
@@ -177,6 +178,16 @@ where
         if !self.source.contains_mime_type(&mime_type) {
             debug!("Denying a {object_name}.receive with invalid mime type");
         } else {
+            let source = match &self.source {
+                OfferReplySource::Client(provider) => Some(SelectionSource {
+                    provider: provider.clone(),
+                }),
+                OfferReplySource::Compositor(_) => None,
+            };
+            if !client.is_ok_and(|client| handle.can_receive(source.as_ref(), &mime_type, &client)) {
+                debug!("Denying a {object_name}.receive, the compositor refused it");
+                return None;
+            }
             match &self.source {
                 OfferReplySource::Client(source) => {
                     source.send(mime_type, fd);

@@ -13,6 +13,8 @@
 
 use std::os::unix::io::OwnedFd;
 
+use wayland_server::Client;
+
 use crate::input::{Seat, SeatHandler};
 
 pub mod data_device;
@@ -35,6 +37,22 @@ pub trait SelectionHandler: Sized + SeatHandler {
     /// A client has set the selection
     #[allow(unused_variables)]
     fn new_selection(&mut self, ty: SelectionTarget, source: Option<SelectionSource>, seat: Seat<Self>) {}
+
+    /// A client requested to read a selection, whoever set it.
+    ///
+    /// Returning `false` closes the file descriptor, so the client reads nothing. A client may keep
+    /// the offer of an earlier selection: `source` is the one that the offer belongs to, not
+    /// necessarily the current one.
+    ///
+    /// This is asked for the clipboard and the primary selection alike.
+    ///
+    /// * `source` - the source the data would come from, `None` for a server-set selection
+    /// * `mime_type` - the requested mime type
+    /// * `client` - the client that wants to read
+    #[allow(unused_variables)]
+    fn can_receive(&mut self, source: Option<&SelectionSource>, mime_type: &str, client: &Client) -> bool {
+        true
+    }
 
     /// A client requested to read the server-set selection.
     ///
